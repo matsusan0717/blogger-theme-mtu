@@ -93,7 +93,7 @@
 <b:skin><![CDATA[
 /*-----------------------------------------------------------------------------
 Name:      Blogger Template MTU
-Version:   1.7.5
+Version:   1.7.6
 Release Date : 2026	
 Author:    matsusan
 Copyright: matsusan
@@ -4467,6 +4467,7 @@ jQuery(document).ready(function($){
 
   var DEFAULT_IMG = 'https://placehold.jp/80x80.png?text=icon';
   var DEFAULT_COLOR = '#aaaaaa';
+
   function resolveChar(key) {
     var c = CHAT_CHARS[key];
     return c ? Object.assign({ name: key }, c) : { name: key };
@@ -4497,7 +4498,6 @@ jQuery(document).ready(function($){
     }
   }
 
-  var SKIP_BLOCKS = /<(pre|code|script|style|textarea)\b[\s\S]*?<\/\1>/gi;
   function convertShortcodes(html) {
     // [chat-left char="名前"]セリフ[/chat-left]
     // [chat-left img="URL" name="名前"]セリフ[/chat-left]  ← 直接指定も可(img / name は省略可)
@@ -4520,22 +4520,74 @@ jQuery(document).ready(function($){
     return html;
   }
 
+  /* =============================================
+     ★ DOM置換処理(v1.7.6)
+     記事本文全体の innerHTML は書き換えず、
+     ショートコードを含むノードの範囲だけを置換する。
+     → ライトボックス等が画像リンクに登録したイベントを壊さない
+     ============================================= */
+  var SKIP_TAGS = { PRE: 1, CODE: 1, SCRIPT: 1, STYLE: 1, TEXTAREA: 1 };
+  var RE_OPEN = /\[chat-(left|right)\b/;
+  var RE_PAIR = /\[chat-(left|right)\b[^\]]*\][\s\S]*?\[\/chat-\1\]/;
+
+  // pre / code などを除いたテキストを返す(コード例内のショートコードは変換しない)
+  function visibleText(node) {
+    if (node.nodeType === 3) return node.nodeValue;
+    if (node.nodeType !== 1 || SKIP_TAGS[node.tagName]) return '';
+    var s = '';
+    for (var c = node.firstChild; c; c = c.nextSibling) s += visibleText(c);
+    return s;
+  }
+
+  function processContainer(el) {
+    if (SKIP_TAGS[el.tagName]) return;
+
+    // 1) 子要素の中で完結しているショートコードは、その子の中だけで処理
+    Array.prototype.slice.call(el.children).forEach(function(child) {
+      if (RE_PAIR.test(visibleText(child))) processContainer(child);
+    });
+
+    // 2) この階層の直下に残っているショートコードを、ノード範囲だけ置換
+    var guard = 0;
+    while (guard++ < 100) {
+      var nodes = Array.prototype.slice.call(el.childNodes);
+      var start = -1, dir = '', i, j, k;
+
+      for (i = 0; i < nodes.length; i++) {
+        var m = visibleText(nodes[i]).match(RE_OPEN);
+        if (m) { start = i; dir = m[1]; break; }
+      }
+      if (start === -1) return;
+
+      var closeTag = '[/chat-' + dir + ']';
+      var end = -1;
+      for (j = start; j < nodes.length; j++) {
+        if (visibleText(nodes[j]).indexOf(closeTag) !== -1) { end = j; break; }
+      }
+      if (end === -1) return; // 閉じタグがなければ何もしない
+
+      var tmp = document.createElement('div');
+      for (k = start; k <= end; k++) tmp.appendChild(nodes[k].cloneNode(true));
+
+      var before = tmp.innerHTML;
+      var after = convertShortcodes(before);
+      if (after === before) return; // 変換できなければ無限ループ防止で終了
+
+      tmp.innerHTML = after;
+      var ref = nodes[start];
+      while (tmp.firstChild) el.insertBefore(tmp.firstChild, ref);
+      for (k = start; k <= end; k++) el.removeChild(nodes[k]);
+    }
+  }
+
   function convertBalloons() {
     var bodies = document.querySelectorAll('.post-body, #single-content');
     bodies.forEach(function(body) {
-      var original = body.innerHTML;
-      if (original.indexOf('[chat-') === -1) return;
-      var saved = [];
-      var html = original.replace(SKIP_BLOCKS, function(block) {
-        saved.push(block);
-        return '\uE000' + (saved.length - 1) + '\uE001';
-      });
-
-      html = convertShortcodes(html);
-      html = html.replace(/\uE000(\d+)\uE001/g, function(m, i) { return saved[+i]; });
-      if (html !== original) body.innerHTML = html;
+      if (!RE_OPEN.test(visibleText(body))) return;
+      processContainer(body);
     });
   }
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', convertBalloons);
   } else {
